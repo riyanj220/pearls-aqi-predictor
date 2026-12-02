@@ -1,18 +1,8 @@
----
-title: Pearls AQI Predictor
-emoji: 🌍
-colorFrom: blue
-colorTo: indigo
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # Pearls AQI Predictor
 
 A **72-hour PM2.5 & U.S. EPA AQI forecasting system** for **Zafar Memon DHA, Karachi**, combining a hybrid Persistence (1–12h) + XGBoost (13–72h) model, automated alert episode detection, FastAPI serving, and an interactive Streamlit dashboard.
 
-> **Full Documentation:** For the complete engineering architecture, EDA, feature engineering, MLOps lifecycle, and evaluation methodology, see [`pearls_aqi_predictor_internship_documentation.pdf`](./pearls_aqi_predictor_internship_documentation.pdf) (and [`AQI_PROJECT_INTERVIEW_WALKTHROUGH.md`](./AQI_PROJECT_INTERVIEW_WALKTHROUGH.md)).
+> **Full Documentation:** For the complete engineering architecture, EDA, feature engineering, MLOps lifecycle, and evaluation methodology, see [`pearls_aqi_predictor_internship_documentation.pdf`](./pearls_aqi_predictor_internship_documentation.pdf).
 
 ---
 
