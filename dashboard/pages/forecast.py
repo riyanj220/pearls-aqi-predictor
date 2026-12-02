@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, time as dt_time
+from html import escape
 from typing import Any
 
 import pandas as pd
@@ -29,8 +30,10 @@ from dashboard.config import (
 )
 from dashboard.services.api_client import (
     DashboardAPIError,
+    FastAPIClient,
     cached_forecast,
     cached_readiness,
+    cached_replay_options,
     clear_dashboard_api_cache,
 )
 from dashboard.utils.constants import (
@@ -55,26 +58,88 @@ from dashboard.utils.formatting import (
 
 
 def _render_sidebar() -> dict[str, Any]:
-    """Render and return forecast display controls."""
+    """Render and return forecast display and mode controls."""
 
     st.sidebar.markdown(
         """
         <div class="sidebar-section-label">
-            FORECAST VIEW
+            FORECAST MODE
         </div>
         <div class="sidebar-section-title">
-            Display controls
+            Source &amp; display
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.sidebar.caption("Adjust how the current forecast is displayed.")
+    data_mode = st.sidebar.radio(
+        "Data mode",
+        options=["Live Forecast", "Historical Replay"],
+        index=0,
+        horizontal=True,
+        key="forecast_data_mode",
+    )
+
+    replay_selection: dict[str, Any] = {
+        "preset": None,
+        "reference_time_utc": None,
+    }
+
+    if data_mode == "Historical Replay":
+        try:
+            options = cached_replay_options()
+            presets = options.get("presets", [])
+            preset_labels = {
+                item["key"]: item["label"] for item in presets
+            }
+            preset_keys = [*preset_labels.keys(), "__custom__"]
+            selected_key = st.sidebar.selectbox(
+                "Scenario or date",
+                options=preset_keys,
+                index=0,
+                format_func=lambda key: (
+                    "Custom Date & Hour (UTC)"
+                    if key == "__custom__"
+                    else preset_labels.get(key, key)
+                ),
+                key="replay_preset_key",
+            )
+
+            if selected_key == "__custom__":
+                min_dt = pd.Timestamp(options["min_reference_time_utc"]).date()
+                max_dt = pd.Timestamp(options["max_reference_time_utc"]).date()
+                chosen_date = st.sidebar.date_input(
+                    "Archive date (UTC)",
+                    value=max_dt,
+                    min_value=min_dt,
+                    max_value=max_dt,
+                    key="replay_custom_date",
+                )
+                chosen_hour = st.sidebar.slider(
+                    "Reference hour (UTC)",
+                    min_value=0,
+                    max_value=23,
+                    value=12,
+                    key="replay_custom_hour",
+                )
+                chosen_dt = datetime.combine(
+                    chosen_date, dt_time(hour=int(chosen_hour)), tzinfo=UTC
+                )
+                replay_selection["reference_time_utc"] = chosen_dt.isoformat()
+            else:
+                replay_selection["preset"] = selected_key
+                chosen_preset = next(
+                    (p for p in presets if p["key"] == selected_key), None
+                )
+                if chosen_preset:
+                    st.sidebar.caption(chosen_preset["description"])
+        except DashboardAPIError:
+            st.sidebar.caption("Historical archive options unavailable.")
 
     range_hours = st.sidebar.selectbox(
         "Forecast range",
         options=FORECAST_RANGES,
-        index=1,
+        index=3,
         format_func=lambda value: f"Next {value} hours",
     )
 
@@ -112,37 +177,55 @@ def _render_sidebar() -> dict[str, Any]:
 
     st.sidebar.divider()
 
-    refresh_clicked = st.sidebar.button(
-        "↻  Refresh forecast",
-        help="Fetch the latest available forecast data.",
-        key="forecast_refresh",
-        width="stretch",
-    )
+    if data_mode == "Live Forecast":
+        refresh_clicked = st.sidebar.button(
+            "↻  Run live forecast",
+            help="Trigger live inference (OpenAQ / Open-Meteo fallback) and reload.",
+            key="forecast_refresh",
+            width="stretch",
+        )
 
-    if refresh_clicked:
-        clear_dashboard_api_cache()
-
-        st.session_state["last_manual_refresh_utc"] = utc_now()
-
-        st.rerun()
+        if refresh_clicked:
+            try:
+                with st.spinner("Running live 72-hour inference..."):
+                    FastAPIClient().refresh_forecast()
+                clear_dashboard_api_cache()
+                st.session_state["last_manual_refresh_utc"] = utc_now()
+                st.rerun()
+            except DashboardAPIError as exc:
+                st.sidebar.warning(f"Live refresh fallback active: {exc}")
+                clear_dashboard_api_cache()
+                st.rerun()
+    else:
+        refresh_clicked = st.sidebar.button(
+            "↻  Re-run replay",
+            help="Recompute the selected historical 72-hour window.",
+            key="replay_refresh",
+            width="stretch",
+        )
+        if refresh_clicked:
+            st.rerun()
 
     last_refresh = st.session_state.get("last_manual_refresh_utc")
 
-    if isinstance(
-        last_refresh,
-        datetime,
-    ):
+    if isinstance(last_refresh, datetime):
         st.sidebar.caption(
-            "Manually refreshed "
+            "Updated "
             + format_timestamp(
                 last_refresh,
                 timezone_name=(SUPPORTED_TIMEZONES[timezone_label]),
             )
         )
     else:
-        st.sidebar.caption("Forecast data is cached briefly for responsive browsing.")
+        st.sidebar.caption(
+            "Live mode refreshes automatically via OpenAQ & Open-Meteo."
+            if data_mode == "Live Forecast"
+            else "Replay runs the exact XGBoost model on 2025–2026 archive data."
+        )
 
     return {
+        "data_mode": data_mode,
+        "replay_selection": replay_selection,
         "range_hours": int(range_hours),
         "timezone_name": (SUPPORTED_TIMEZONES[timezone_label]),
         "categories": list(categories),
@@ -365,6 +448,77 @@ def _render_methodology(
         )
 
 
+def _render_replay_banner(
+    *,
+    reference_time_utc: str,
+    evaluation: dict[str, Any],
+    timezone_name: str,
+) -> None:
+    """Render an evaluation banner when viewing historical replay."""
+
+    formatted_ref = format_timestamp(
+        reference_time_utc,
+        timezone_name=timezone_name,
+        include_timezone=True,
+    )
+    mae = evaluation.get("mae")
+    rmse = evaluation.get("rmse")
+    actual_max = evaluation.get("actual_max_pm25")
+
+    pills_html = ""
+    if evaluation.get("available"):
+        pills_html = (
+            f'<div class="eval-pills">'
+            f'<div class="eval-chip">MAE <strong>{mae:.2f}</strong> µg/m³</div>'
+            f'<div class="eval-chip">RMSE <strong>{rmse:.2f}</strong> µg/m³</div>'
+            f'<div class="eval-chip">Observed Peak <strong>{actual_max:.1f}</strong> µg/m³</div>'
+            f"</div>"
+        )
+
+    st.html(
+        f"""
+        <div class="replay-banner">
+            <div>
+                <div class="replay-banner-title">
+                    Historical Replay Mode · Anchored {escape(formatted_ref)}
+                </div>
+                <div class="replay-banner-sub">
+                    Running live XGBoost + persistence inference on recorded 2025–2026 Karachi archive data with actual observed overlay.
+                </div>
+            </div>
+            {pills_html}
+        </div>
+        """
+    )
+
+
+def _prepare_actual_overlay(
+    actual_observations: list[dict[str, Any]],
+    *,
+    timezone_name: str,
+    maximum_horizon_time: pd.Timestamp | None,
+) -> pd.DataFrame | None:
+    """Convert replay actuals into a timezone-aligned DataFrame for plotting."""
+
+    if not actual_observations:
+        return None
+    actual_df = pd.DataFrame(actual_observations)
+    actual_df["target_time_utc"] = pd.to_datetime(
+        actual_df["target_time_utc"], utc=True, errors="coerce"
+    )
+    actual_df = actual_df.dropna(subset=["target_time_utc"]).sort_values(
+        "target_time_utc"
+    )
+    if maximum_horizon_time is not None:
+        actual_df = actual_df.loc[
+            actual_df["target_time_utc"].le(maximum_horizon_time)
+        ]
+    actual_df["display_time"] = actual_df["target_time_utc"].dt.tz_convert(
+        timezone_name
+    )
+    return actual_df
+
+
 def render_forecast_page() -> None:
     """Render the complete Forecast dashboard page."""
 
@@ -374,13 +528,30 @@ def render_forecast_page() -> None:
 
     controls = _render_sidebar()
 
+    is_replay = controls["data_mode"] == "Historical Replay"
+    replay_payload: dict[str, Any] | None = None
+    actual_df: pd.DataFrame | None = None
+
     try:
-        with st.spinner("Loading the latest forecast..."):
-            readiness_payload = cached_readiness()
-
-            forecast_payload = cached_forecast()
-
-            full_forecast_df = prepare_hourly_forecast(forecast_payload)
+        if is_replay:
+            with st.spinner("Running historical replay inference..."):
+                replay_sel = controls["replay_selection"]
+                replay_payload = FastAPIClient().run_replay(
+                    reference_time_utc=replay_sel.get("reference_time_utc"),
+                    preset=replay_sel.get("preset"),
+                )
+                forecast_payload = replay_payload["forecast"]
+                readiness_payload = {
+                    "status": "READY_WITH_LIMITATIONS",
+                    "freshness": forecast_payload.get("freshness", {}),
+                    "source_degraded": False,
+                }
+                full_forecast_df = prepare_hourly_forecast(forecast_payload)
+        else:
+            with st.spinner("Loading the latest forecast..."):
+                readiness_payload = cached_readiness()
+                forecast_payload = cached_forecast()
+                full_forecast_df = prepare_hourly_forecast(forecast_payload)
 
     except (
         DashboardAPIError,
@@ -388,11 +559,6 @@ def render_forecast_page() -> None:
     ) as error:
         render_api_error(error)
         return
-
-    freshness = forecast_payload.get(
-        "freshness",
-        {},
-    )
 
     prepared_df = add_display_timezone(
         full_forecast_df,
@@ -407,6 +573,13 @@ def render_forecast_page() -> None:
         alerts_only=(controls["alerts_only"]),
     )
 
+    if is_replay and replay_payload is not None and not filtered_df.empty:
+        actual_df = _prepare_actual_overlay(
+            replay_payload.get("actual_observations", []),
+            timezone_name=controls["timezone_name"],
+            maximum_horizon_time=filtered_df["target_time_utc"].max(),
+        )
+
     render_dashboard_header(
         title=settings.dashboard_title,
         forecast_payload=(forecast_payload),
@@ -415,7 +588,14 @@ def render_forecast_page() -> None:
         timezone_name=(controls["timezone_name"]),
     )
 
-    render_forecast_status_notice(readiness_payload)
+    if is_replay and replay_payload is not None:
+        _render_replay_banner(
+            reference_time_utc=str(replay_payload.get("reference_time_utc", "")),
+            evaluation=replay_payload.get("evaluation", {}),
+            timezone_name=controls["timezone_name"],
+        )
+    else:
+        render_forecast_status_notice(readiness_payload)
 
     if filtered_df.empty:
         render_empty_forecast()
@@ -452,7 +632,7 @@ def render_forecast_page() -> None:
         )
 
         st.plotly_chart(
-            build_pm25_chart(filtered_df),
+            build_pm25_chart(filtered_df, actual_df=actual_df),
             width="stretch",
             config=PLOT_CONFIG,
         )

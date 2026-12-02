@@ -14,7 +14,13 @@ def apply_dashboard_theme() -> None:
 
     st.html(
         """
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
         <style>
+        html, body, [class*="css"] {
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        }
         /* ---------------------------------------------------------
            App shell
         --------------------------------------------------------- */
@@ -1277,6 +1283,137 @@ def apply_dashboard_theme() -> None:
             .metadata-item strong {
                 text-align: left;
                 max-width: 100%;
+            }
+        }
+
+        /* ---------------------------------------------------------
+           Modern KPI cards & Replay evaluation banner
+        --------------------------------------------------------- */
+
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 0.9rem;
+            margin: 0.35rem 0 1.25rem 0;
+        }
+
+        .kpi-card {
+            position: relative;
+            overflow: hidden;
+            border-radius: 16px;
+            padding: 1.15rem 1.25rem;
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            background: linear-gradient(155deg, rgba(30, 41, 59, 0.45), rgba(15, 23, 42, 0.72));
+            box-shadow: 0 8px 24px -16px rgba(0, 0, 0, 0.65);
+            transition: border-color 160ms ease, transform 160ms ease;
+        }
+
+        .kpi-card::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 2px;
+            background: var(--kpi-accent, #38bdf8);
+            opacity: 0.85;
+        }
+
+        .kpi-card:hover {
+            border-color: rgba(148, 163, 184, 0.28);
+            transform: translateY(-2px);
+        }
+
+        .kpi-label {
+            color: #94a3b8;
+            font-size: 0.74rem;
+            font-weight: 600;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            margin-bottom: 0.55rem;
+        }
+
+        .kpi-value {
+            color: #f8fafc;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 1.85rem;
+            font-weight: 700;
+            letter-spacing: -0.03em;
+            line-height: 1.1;
+        }
+
+        .kpi-foot {
+            margin-top: 0.65rem;
+            color: #94a3b8;
+            font-size: 0.78rem;
+        }
+
+        .kpi-pill {
+            display: inline-flex;
+            align-items: center;
+            padding: 0.22rem 0.6rem;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 650;
+            color: var(--pill-color, #38bdf8);
+            border: 1px solid color-mix(in srgb, var(--pill-color, #38bdf8) 32%, transparent);
+            background: color-mix(in srgb, var(--pill-color, #38bdf8) 12%, transparent);
+        }
+
+        .replay-banner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            padding: 0.95rem 1.2rem;
+            margin-bottom: 1rem;
+            border-radius: 14px;
+            border: 1px solid rgba(56, 189, 248, 0.28);
+            background: linear-gradient(135deg, rgba(14, 116, 144, 0.16), rgba(15, 23, 42, 0.65));
+        }
+
+        .replay-banner-title {
+            color: #e0f2fe;
+            font-size: 0.92rem;
+            font-weight: 650;
+        }
+
+        .replay-banner-sub {
+            color: #94a3b8;
+            font-size: 0.8rem;
+            margin-top: 0.15rem;
+        }
+
+        .eval-pills {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.55rem;
+        }
+
+        .eval-chip {
+            padding: 0.35rem 0.72rem;
+            border-radius: 10px;
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            background: rgba(15, 23, 42, 0.65);
+            color: #cbd5e1;
+            font-size: 0.76rem;
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .eval-chip strong {
+            color: #38bdf8;
+        }
+
+        @media (max-width: 960px) {
+            .kpi-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+
+        @media (max-width: 560px) {
+            .kpi-grid {
+                grid-template-columns: 1fr;
             }
         }
         </style>

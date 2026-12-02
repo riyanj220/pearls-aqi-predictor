@@ -104,25 +104,48 @@ class FastAPIClient:
 
         return f"{self.settings.fastapi_base_url}{normalized_path}"
 
-    def _get(
+    def _request(
         self,
+        method: str,
         path: str,
         *,
         params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout_seconds: float | None = None,
     ) -> APIResult:
-        """Execute one safe GET request."""
+        """Execute one safe HTTP request against FastAPI."""
 
         url = self._url(path)
+        effective_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else self.settings.dashboard_request_timeout_seconds
+        )
 
         try:
-            response = self._session.get(
-                url,
-                params=params,
-                timeout=(self.settings.dashboard_request_timeout_seconds),
-                headers={
-                    "Accept": "application/json",
-                },
-            )
+            if method == "GET":
+                response = self._session.get(
+                    url,
+                    params=params,
+                    timeout=effective_timeout,
+                    headers={"Accept": "application/json"},
+                )
+            elif method == "POST":
+                response = self._session.post(
+                    url,
+                    json=json_body,
+                    timeout=effective_timeout,
+                    headers={"Accept": "application/json"},
+                )
+            else:
+                response = self._session.request(
+                    method=method,
+                    url=url,
+                    params=params,
+                    json=json_body,
+                    timeout=effective_timeout,
+                    headers={"Accept": "application/json"},
+                )
         except requests.Timeout as exc:
             raise DashboardAPITimeoutError(f"FastAPI request timed out: {url}") from exc
         except requests.ConnectionError as exc:
@@ -143,37 +166,14 @@ class FastAPIClient:
         request_id = response.headers.get("X-Request-ID")
 
         if not response.ok:
-            error = payload.get(
-                "error",
-                {},
-            )
+            error = payload.get("error", {})
 
             if isinstance(error, dict):
-                code = str(
-                    error.get(
-                        "code",
-                        "API_REQUEST_FAILED",
-                    )
-                )
-
-                message = str(
-                    error.get(
-                        "message",
-                        "The API request failed.",
-                    )
-                )
-
-                details = error.get(
-                    "details",
-                    {},
-                )
-
-                if not isinstance(
-                    details,
-                    dict,
-                ):
+                code = str(error.get("code", "API_REQUEST_FAILED"))
+                message = str(error.get("message", "The API request failed."))
+                details = error.get("details", {})
+                if not isinstance(details, dict):
                     details = {}
-
                 request_id = error.get("request_id") or request_id
             else:
                 code = "API_REQUEST_FAILED"
@@ -181,16 +181,39 @@ class FastAPIClient:
                 details = {}
 
             raise DashboardAPIResponseError(
-                status_code=(response.status_code),
+                status_code=response.status_code,
                 code=code,
                 message=message,
                 details=details,
-                request_id=(str(request_id) if request_id else None),
+                request_id=str(request_id) if request_id else None,
             )
 
-        return APIResult(
-            payload=payload,
-            request_id=request_id,
+        return APIResult(payload=payload, request_id=request_id)
+
+    def _get(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> APIResult:
+        """Execute one safe GET request."""
+
+        return self._request("GET", path, params=params)
+
+    def _post(
+        self,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> APIResult:
+        """Execute one safe POST request."""
+
+        return self._request(
+            "POST",
+            path,
+            json_body=json_body,
+            timeout_seconds=timeout_seconds,
         )
 
     def get_liveness(self) -> dict[str, Any]:
@@ -269,6 +292,29 @@ class FastAPIClient:
     ) -> dict[str, Any]:
         return self._get("/pipeline/status").payload
 
+    def refresh_forecast(self) -> dict[str, Any]:
+        return self._post("/forecast/refresh", timeout_seconds=45.0).payload
+
+    def get_replay_options(self) -> dict[str, Any]:
+        return self._get("/forecast/replay/options").payload
+
+    def run_replay(
+        self,
+        *,
+        reference_time_utc: str | None = None,
+        preset: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if reference_time_utc is not None:
+            body["reference_time_utc"] = reference_time_utc
+        if preset is not None:
+            body["preset"] = preset
+        return self._post(
+            "/forecast/replay",
+            json_body=body,
+            timeout_seconds=30.0,
+        ).payload
+
 
 def clear_dashboard_api_cache() -> None:
     """Clear all Streamlit API response caches."""
@@ -307,6 +353,24 @@ def cached_forecast() -> dict[str, Any]:
     return _load(settings.fastapi_base_url)
 
 
+def cached_replay_options() -> dict[str, Any]:
+    """Load historical replay bounds and curated presets."""
+
+    import streamlit as st
+
+    settings = get_dashboard_settings()
+
+    @st.cache_data(
+        ttl=max(settings.dashboard_cache_ttl_seconds, 300),
+        show_spinner=False,
+    )
+    def _load(base_url: str) -> dict[str, Any]:
+        client = FastAPIClient(settings)
+        return client.get_replay_options()
+
+    return _load(settings.fastapi_base_url)
+
+
 def cached_readiness() -> dict[str, Any]:
     """Load readiness with a short Streamlit TTL."""
 
@@ -324,6 +388,24 @@ def cached_readiness() -> dict[str, Any]:
         client = FastAPIClient(settings)
 
         return client.get_readiness()
+
+    return _load(settings.fastapi_base_url)
+
+
+def cached_replay_options() -> dict[str, Any]:
+    """Load historical replay bounds and curated presets."""
+
+    import streamlit as st
+
+    settings = get_dashboard_settings()
+
+    @st.cache_data(
+        ttl=max(settings.dashboard_cache_ttl_seconds, 300),
+        show_spinner=False,
+    )
+    def _load(base_url: str) -> dict[str, Any]:
+        client = FastAPIClient(settings)
+        return client.get_replay_options()
 
     return _load(settings.fastapi_base_url)
 
@@ -349,6 +431,24 @@ def cached_alerts() -> dict[str, Any]:
     return _load(settings.fastapi_base_url)
 
 
+def cached_replay_options() -> dict[str, Any]:
+    """Load historical replay bounds and curated presets."""
+
+    import streamlit as st
+
+    settings = get_dashboard_settings()
+
+    @st.cache_data(
+        ttl=max(settings.dashboard_cache_ttl_seconds, 300),
+        show_spinner=False,
+    )
+    def _load(base_url: str) -> dict[str, Any]:
+        client = FastAPIClient(settings)
+        return client.get_replay_options()
+
+    return _load(settings.fastapi_base_url)
+
+
 def cached_active_alerts() -> dict[str, Any]:
     """Load current and upcoming alert episodes."""
 
@@ -366,6 +466,24 @@ def cached_active_alerts() -> dict[str, Any]:
         client = FastAPIClient(settings)
 
         return client.get_active_alerts(include_upcoming=True)
+
+    return _load(settings.fastapi_base_url)
+
+
+def cached_replay_options() -> dict[str, Any]:
+    """Load historical replay bounds and curated presets."""
+
+    import streamlit as st
+
+    settings = get_dashboard_settings()
+
+    @st.cache_data(
+        ttl=max(settings.dashboard_cache_ttl_seconds, 300),
+        show_spinner=False,
+    )
+    def _load(base_url: str) -> dict[str, Any]:
+        client = FastAPIClient(settings)
+        return client.get_replay_options()
 
     return _load(settings.fastapi_base_url)
 
@@ -391,6 +509,24 @@ def cached_metadata() -> dict[str, Any]:
     return _load(settings.fastapi_base_url)
 
 
+def cached_replay_options() -> dict[str, Any]:
+    """Load historical replay bounds and curated presets."""
+
+    import streamlit as st
+
+    settings = get_dashboard_settings()
+
+    @st.cache_data(
+        ttl=max(settings.dashboard_cache_ttl_seconds, 300),
+        show_spinner=False,
+    )
+    def _load(base_url: str) -> dict[str, Any]:
+        client = FastAPIClient(settings)
+        return client.get_replay_options()
+
+    return _load(settings.fastapi_base_url)
+
+
 def cached_pipeline_status() -> dict[str, Any]:
     """Load the latest pipeline status."""
 
@@ -412,6 +548,24 @@ def cached_pipeline_status() -> dict[str, Any]:
     return _load(settings.fastapi_base_url)
 
 
+def cached_replay_options() -> dict[str, Any]:
+    """Load historical replay bounds and curated presets."""
+
+    import streamlit as st
+
+    settings = get_dashboard_settings()
+
+    @st.cache_data(
+        ttl=max(settings.dashboard_cache_ttl_seconds, 300),
+        show_spinner=False,
+    )
+    def _load(base_url: str) -> dict[str, Any]:
+        client = FastAPIClient(settings)
+        return client.get_replay_options()
+
+    return _load(settings.fastapi_base_url)
+
+
 def cached_liveness() -> dict[str, Any]:
     """Load FastAPI process liveness."""
 
@@ -429,5 +583,23 @@ def cached_liveness() -> dict[str, Any]:
         client = FastAPIClient(settings)
 
         return client.get_liveness()
+
+    return _load(settings.fastapi_base_url)
+
+
+def cached_replay_options() -> dict[str, Any]:
+    """Load historical replay bounds and curated presets."""
+
+    import streamlit as st
+
+    settings = get_dashboard_settings()
+
+    @st.cache_data(
+        ttl=max(settings.dashboard_cache_ttl_seconds, 300),
+        show_spinner=False,
+    )
+    def _load(base_url: str) -> dict[str, Any]:
+        client = FastAPIClient(settings)
+        return client.get_replay_options()
 
     return _load(settings.fastapi_base_url)

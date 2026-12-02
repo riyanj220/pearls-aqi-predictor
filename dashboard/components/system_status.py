@@ -775,9 +775,8 @@ def render_pipeline_architecture(
         </div>
 
         <div class="section-description">
-            Four Azure Container Apps Jobs keep the
-            production system synchronized, forecasted,
-            evaluated, and monitored.
+            Automated live forecast publication paired with
+            resilient multi-source ingestion and interactive replay.
         </div>
         """
     )
@@ -792,42 +791,21 @@ def render_pipeline_architecture(
 
     workloads = [
         {
-            "title": "Feature synchronization",
-            "schedule": "Hourly",
-            "status": "Scheduled",
-            "description": (
-                "Refreshes PM2.5 and weather-derived "
-                "feature datasets in Azure Blob Storage."
-            ),
-        },
-        {
-            "title": "Forecast publication",
-            "schedule": "Every 6 hours",
+            "title": "Forecast & AQI publication",
+            "schedule": "Every 6 hours + On-demand",
             "status": forecast_status,
             "description": (
-                f"Generates and validates the latest "
-                f"72-hour forecast. Current publication: "
-                f"{generated}."
+                f"Runs live inference, EPA AQI enrichment, and "
+                f"alert detection. Latest publication: {generated}."
             ),
         },
         {
-            "title": "Retraining evaluation",
-            "schedule": "Daily",
-            "status": "Scheduled",
+            "title": "Resilient PM2.5 & weather ingestion",
+            "schedule": "3-tier automatic fallback",
+            "status": "Active",
             "description": (
-                "Evaluates a challenger model against "
-                "the production champion and promotes "
-                "only when acceptance criteria are met."
-            ),
-        },
-        {
-            "title": "Production monitoring",
-            "schedule": "Hourly",
-            "status": "Scheduled",
-            "description": (
-                "Records health snapshots, detects "
-                "operational issues, and delivers "
-                "incident notifications."
+                "Prefers OpenAQ v3 Karachi sensors, falls back to "
+                "Open-Meteo Air Quality + Weather, or 1-year archive replay."
             ),
         },
     ]
@@ -869,27 +847,27 @@ def render_system_skeleton() -> None:
     steps = [
         (
             "OpenAQ + Open-Meteo",
-            "Observations & weather",
+            "Live PM2.5, AQ proxy & weather",
         ),
         (
-            "Feature repository",
-            "Azure Blob Storage",
+            "Feature engineering",
+            "56 lag, rolling & calendar features",
         ),
         (
             "Forecast strategy",
-            "Persistence + XGBoost",
+            "Persistence (1-12h) + XGBoost (13-72h)",
         ),
         (
             "AQI & alert layer",
-            "Interpretation & episodes",
+            "U.S. EPA breakpoints & episodes",
         ),
         (
             "Artifact publication",
-            "Validated Azure Blob artifacts",
+            "Validated local artifact bundle",
         ),
         (
             "FastAPI + Streamlit",
-            "Serving & presentation",
+            "Unified Hugging Face Space",
         ),
     ]
 
@@ -1117,36 +1095,28 @@ def render_infrastructure() -> None:
 
     infrastructure = [
         (
-            "Feature repository",
-            "Azure Blob Storage",
+            "Hosting runtime",
+            "Hugging Face Docker Space",
         ),
         (
-            "Model registry",
-            "Azure Blob Storage",
+            "Scheduled refresh",
+            "In-container + GitHub Actions cron",
         ),
         (
-            "Artifact repository",
-            "Azure Blob Storage",
+            "Artifact storage",
+            "Local validated bundle",
         ),
         (
-            "Scheduled workloads",
-            "Azure Container Apps Jobs",
+            "Historical replay",
+            "Canonical 1-year Parquet archive",
         ),
         (
             "Forecast API",
-            "FastAPI",
+            "FastAPI + Uvicorn",
         ),
         (
             "Dashboard",
-            "Streamlit",
-        ),
-        (
-            "Container registry",
-            "Azure Container Registry",
-        ),
-        (
-            "Incident delivery",
-            "Azure Communication Services",
+            "Streamlit + Plotly",
         ),
     ]
 

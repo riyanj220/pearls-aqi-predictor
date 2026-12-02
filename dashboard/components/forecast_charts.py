@@ -104,59 +104,96 @@ def _apply_common_layout(
 
 def build_pm25_chart(
     forecast_df: pd.DataFrame,
+    *,
+    actual_df: pd.DataFrame | None = None,
 ) -> go.Figure:
-    """Build the hourly PM2.5 forecast chart."""
+    """Build the hourly PM2.5 forecast chart with optional actual overlay."""
 
-    figure = px.line(
-        forecast_df,
-        x="display_time",
-        y="predicted_pm25_ug_m3",
-        markers=True,
-        custom_data=[
-            "forecast_horizon_hours",
-            "indicative_hourly_aqi_category",
-        ],
-    )
+    figure = go.Figure()
 
-    figure.update_traces(
-        line={
-            "width": 3,
-            "color": PRIMARY_LINE,
-        },
-        marker={
-            "size": 6,
-            "color": PRIMARY_LINE,
-            "line": {
-                "width": 0,
+    figure.add_trace(
+        go.Scatter(
+            x=forecast_df["display_time"],
+            y=forecast_df["predicted_pm25_ug_m3"],
+            mode="lines",
+            line={
+                "width": 3,
+                "color": "#38BDF8",
+                "shape": "spline",
+                "smoothing": 0.45,
             },
-        },
-        hovertemplate=(
-            "<b>%{x}</b><br>"
-            "PM2.5: %{y:.1f} µg/m³<br>"
-            "Horizon: %{customdata[0]} hours<br>"
-            "AQI category: %{customdata[1]}"
-            "<extra></extra>"
-        ),
-        name="Predicted PM2.5",
+            fill="tozeroy",
+            fillcolor="rgba(56, 189, 248, 0.10)",
+            customdata=forecast_df[
+                [
+                    "forecast_horizon_hours",
+                    "indicative_hourly_aqi_category",
+                ]
+            ],
+            hovertemplate=(
+                "<b>%{x}</b><br>"
+                "Forecast PM2.5: %{y:.1f} µg/m³<br>"
+                "Horizon: +%{customdata[0]}h<br>"
+                "AQI category: %{customdata[1]}"
+                "<extra></extra>"
+            ),
+            name="Predicted PM2.5",
+        )
     )
+
+    if actual_df is not None and not actual_df.empty:
+        figure.add_trace(
+            go.Scatter(
+                x=actual_df["display_time"],
+                y=actual_df["actual_pm25_ug_m3"],
+                mode="lines",
+                line={
+                    "width": 2.2,
+                    "color": "#F59E0B",
+                    "dash": "dot",
+                },
+                hovertemplate=(
+                    "<b>%{x}</b><br>"
+                    "Actual Observed PM2.5: %{y:.1f} µg/m³"
+                    "<extra></extra>"
+                ),
+                name="Actual Observed PM2.5",
+            )
+        )
+
+    max_pm25 = float(forecast_df["predicted_pm25_ug_m3"].max()) if not forecast_df.empty else 0.0
+    if actual_df is not None and not actual_df.empty:
+        max_pm25 = max(max_pm25, float(actual_df["actual_pm25_ug_m3"].max()))
+
+    for threshold, label, color in (
+        (9.0, "Good ≤ 9.0", "rgba(0, 228, 0, 0.38)"),
+        (35.4, "USG > 35.4", "rgba(255, 126, 0, 0.42)"),
+        (55.4, "Unhealthy > 55.4", "rgba(255, 0, 0, 0.40)"),
+    ):
+        if max_pm25 >= threshold * 0.7:
+            figure.add_hline(
+                y=threshold,
+                line_dash="dash",
+                line_width=1,
+                line_color=color,
+                annotation_text=label,
+                annotation_position="top right",
+                annotation_font={"size": 10, "color": "#94A3B8"},
+            )
 
     if not forecast_df.empty:
         peak_index = forecast_df["predicted_pm25_ug_m3"].idxmax()
-
         peak_row = forecast_df.loc[peak_index]
-
         figure.add_annotation(
             x=peak_row["display_time"],
             y=peak_row["predicted_pm25_ug_m3"],
-            text=(f"Peak {peak_row['predicted_pm25_ug_m3']:.1f}"),
+            text=f"Peak {peak_row['predicted_pm25_ug_m3']:.1f} µg/m³",
             showarrow=True,
             arrowhead=2,
-            arrowcolor="#64748B",
-            font={
-                "color": "#E2E8F0",
-                "size": 11,
-            },
-            bgcolor="rgba(15,23,42,0.85)",
+            arrowcolor="#38BDF8",
+            font={"color": "#F8FAFC", "size": 11},
+            bgcolor="rgba(15,23,42,0.88)",
+            bordercolor="rgba(56,189,248,0.35)",
             borderpad=5,
             yshift=14,
         )
@@ -166,8 +203,19 @@ def build_pm25_chart(
         title="Hourly PM2.5 forecast",
         xaxis_title="Forecast time",
         yaxis_title="PM2.5 (µg/m³)",
-        height=410,
+        height=420,
     )
+
+    if actual_df is not None and not actual_df.empty:
+        figure.update_layout(
+            legend={
+                "orientation": "h",
+                "yanchor": "bottom",
+                "y": 1.02,
+                "xanchor": "right",
+                "x": 1,
+            }
+        )
 
     return figure
 
