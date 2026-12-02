@@ -1,0 +1,21 @@
+{
+  "phase_6_run_id": "20261202T164717Z_aqi_a222fe1c",
+  "source_phase_5_run_id": "20261202T164714Z_a222fe1c",
+  "generated_at_utc": "2026-12-02 16:47:17.062074+00:00",
+  "input_quality_status": "GOOD",
+  "status": "COMPLETED",
+  "forecast_rows": 72,
+  "reference_time": "2026-12-02 03:00:00+00:00",
+  "forecast_start": "2026-12-02 04:00:00+00:00",
+  "forecast_end": "2026-12-05 03:00:00+00:00",
+  "minimum_predicted_pm25": 36.61705017089844,
+  "maximum_predicted_pm25": 146.76779174804688,
+  "maximum_indicative_hourly_aqi": 222,
+  "maximum_rolling_24h_aqi": 188,
+  "maximum_rolling_24h_category": "Unhealthy",
+  "maximum_alert_level": "WARNING",
+  "maximum_alert_rank": 2,
+  "active_alert_rows": 72,
+  "alert_episode_count": 1,
+  "hourly_fallback_rows": 0
+}

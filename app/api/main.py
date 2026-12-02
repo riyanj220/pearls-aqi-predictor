@@ -114,7 +114,7 @@ def create_application() -> FastAPI:
         CORSMiddleware,
         allow_origins=list(settings.allowed_cors_origins),
         allow_credentials=False,
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST"],
         allow_headers=[
             "Accept",
             "Content-Type",

@@ -44,7 +44,10 @@ explainability
 error_analysis
 
 # Large local data and generated run artifacts
-data
+data/*
+!data/processed/
+data/processed/*
+!data/processed/pearls_aqi_canonical_hourly.parquet
 inference/runs
 aqi/runs
 

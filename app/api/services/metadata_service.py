@@ -54,6 +54,14 @@ class MetadataService:
             )
         )
 
+        input_quality = bundle.metadata.get("input_quality", {})
+        if not isinstance(input_quality, dict):
+            input_quality = {}
+
+        pollution_source = str(
+            input_quality.get("source_label") or "OpenAQ"
+        )
+
         return MetadataResponse(
             project_name=("Pearls AQI Predictor"),
             application_description=(self._settings.application_description),
@@ -67,7 +75,7 @@ class MetadataService:
                 latitude=24.814741,
                 longitude=67.067062,
             ),
-            pollution_source="OpenAQ",
+            pollution_source=pollution_source,
             original_sensor_provider=("AirGradient"),
             weather_sources=[
                 ("Open-Meteo Historical Weather API"),

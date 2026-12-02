@@ -26,12 +26,16 @@ from uuid import uuid4
 
 import pandas as pd
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.data.pm25_gap_policy import (
     recover_short_pm25_gaps,
 )
 from app.data.validation import (
     select_latest_safe_reference_time,
+)
+from app.data_sources.open_meteo_aq_client import (
+    OpenMeteoAirQualityClient,
+    OpenMeteoAQClientError,
 )
 from app.data_sources.open_meteo_client import (
     OpenMeteoClient,
@@ -54,6 +58,7 @@ from app.inference.run_artifacts import (
     save_inference_run,
 )
 from app.mlops.config import (
+    FeatureStoreBackend,
     MLOpsSettings,
 )
 from app.mlops.contracts import (
@@ -170,6 +175,149 @@ def _load_pm25_from_feature_store() -> pd.DataFrame:
     ].copy()
 
 
+def _trim_contiguous_pm25_history(
+    recovered_pm25_df: pd.DataFrame,
+    reference_time: pd.Timestamp,
+) -> pd.DataFrame:
+    """
+    Keep the contiguous valid PM2.5 hourly block ending at `reference_time`.
+
+    Phase 6 validation requires a gap-free positive series ending exactly
+    at `reference_time` with at least 24 hours.
+    """
+
+    df = recovered_pm25_df.copy()
+    df["datetime_utc"] = pd.to_datetime(df["datetime_utc"], utc=True)
+    df = (
+        df.loc[
+            df["datetime_utc"].le(reference_time)
+            & df["pm25_ug_m3"].notna()
+            & df["pm25_ug_m3"].gt(0)
+        ]
+        .sort_values("datetime_utc")
+        .drop_duplicates(subset=["datetime_utc"], keep="last")
+    )
+
+    if df.empty:
+        return df
+
+    indexed = df.set_index("datetime_utc")
+    contiguous_timestamps: list[pd.Timestamp] = []
+    cursor = reference_time
+    while cursor in indexed.index:
+        contiguous_timestamps.append(cursor)
+        cursor -= pd.Timedelta(hours=1)
+
+    contiguous_timestamps.reverse()
+    return indexed.loc[contiguous_timestamps].reset_index()
+
+
+def _try_prepare_pm25_source(
+    pm25_df: pd.DataFrame,
+    weather_df: pd.DataFrame,
+):
+    """Apply short-gap recovery and evaluate reference-time readiness."""
+
+    pm25_recovery = recover_short_pm25_gaps(pm25_df)
+    recovered_pm25_df = pm25_recovery.dataframe
+    reference_selection = select_latest_safe_reference_time(
+        recovered_pm25_df,
+        weather_df,
+    )
+    return pm25_recovery, recovered_pm25_df, reference_selection
+
+
+def _acquire_live_pm25(
+    weather_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, Any, Any, str, int]:
+    """
+    Acquire ready PM2.5 history using a resilient 3-tier fallback chain:
+
+    1. OpenAQ primary + backup Karachi sensors (when API key is configured)
+    2. Remote feature store (when non-local backend is configured)
+    3. Open-Meteo Air Quality hourly PM2.5 proxy (keyless, continuous)
+    """
+
+    candidate_sensor_ids = list(
+        dict.fromkeys([settings.openaq_sensor_id, *settings.openaq_backup_sensor_ids])
+    )
+
+    if settings.openaq_api_key:
+        for sensor_id in candidate_sensor_ids:
+            try:
+                sensor_settings = (
+                    settings
+                    if sensor_id == settings.openaq_sensor_id
+                    else Settings(openaq_sensor_id=sensor_id)
+                )
+                openaq_client = OpenAQClient(app_settings=sensor_settings)
+                raw_df = openaq_client.fetch_recent_hourly_pm25()
+                recovery, recovered_df, selection = _try_prepare_pm25_source(
+                    raw_df, weather_df
+                )
+                if selection.is_ready:
+                    return (
+                        recovered_df,
+                        recovery,
+                        selection,
+                        "LIVE" if sensor_id == settings.openaq_sensor_id else "LIVE_BACKUP_SENSOR",
+                        sensor_id,
+                    )
+                LOGGER.warning(
+                    "OpenAQ sensor %s not ready (%s): %s",
+                    sensor_id,
+                    selection.status,
+                    selection.message,
+                )
+            except OpenAQClientError as error:
+                LOGGER.warning(
+                    "OpenAQ fetch failed for sensor %s: %s",
+                    sensor_id,
+                    error,
+                )
+
+    mlops_settings = MLOpsSettings()
+    if mlops_settings.feature_store_backend != FeatureStoreBackend.LOCAL:
+        try:
+            fs_df = _load_pm25_from_feature_store()
+            recovery, recovered_df, selection = _try_prepare_pm25_source(
+                fs_df, weather_df
+            )
+            if selection.is_ready:
+                return (
+                    recovered_df,
+                    recovery,
+                    selection,
+                    "STALE",
+                    settings.openaq_sensor_id,
+                )
+        except Exception as error:
+            LOGGER.warning("Feature store PM2.5 fallback unavailable: %s", error)
+
+    try:
+        aq_client = OpenMeteoAirQualityClient(app_settings=settings)
+        om_aq_df = aq_client.fetch_recent_hourly_pm25()
+        recovery, recovered_df, selection = _try_prepare_pm25_source(
+            om_aq_df, weather_df
+        )
+        if selection.is_ready:
+            return (
+                recovered_df,
+                recovery,
+                selection,
+                "OPEN_METEO_AIR_QUALITY",
+                settings.openaq_sensor_id,
+            )
+        raise LiveInferencePipelineError(
+            "Open-Meteo Air Quality fallback is not ready: "
+            f"Status={selection.status}. Message={selection.message}"
+        )
+    except OpenMeteoAQClientError as error:
+        raise LiveInferencePipelineError(
+            f"All live PM2.5 sources failed. Last error: {error}"
+        ) from error
+
+
 def run_live_inference(
     *,
     pipeline_run_id: str | None = None,
@@ -177,10 +325,9 @@ def run_live_inference(
     """
     Execute one complete live inference run.
 
-    OpenAQ is preferred as the live PM2.5 source.
-    If OpenAQ is temporarily unavailable, the latest
-    available PM2.5 history from the feature repository
-    is used and the run continues with degraded quality.
+    OpenAQ is preferred as the live PM2.5 source. If OpenAQ sensors are
+    unavailable or stale, the pipeline falls back to a backup Karachi sensor,
+    configured feature store, or Open-Meteo Air Quality hourly PM2.5 estimates.
     """
 
     started_at = utc_now()
@@ -198,50 +345,18 @@ def run_live_inference(
     try:
         model_artifacts = load_model_artifacts()
 
-        openaq_client = OpenAQClient(
-            app_settings=settings,
-        )
-
         weather_client = OpenMeteoClient(
             app_settings=settings,
         )
-
-        pm25_source_status = "LIVE"
-
-        try:
-            recent_pm25_df = openaq_client.fetch_recent_hourly_pm25()
-
-        except OpenAQClientError as error:
-            LOGGER.warning(
-                "OpenAQ PM2.5 fetch failed. Using feature repository fallback.",
-                extra={
-                    "error": str(error),
-                },
-            )
-
-            recent_pm25_df = _load_pm25_from_feature_store()
-
-            pm25_source_status = "STALE"
-
         weather_df = weather_client.fetch_hourly_weather()
 
-        pm25_recovery = recover_short_pm25_gaps(
-            recent_pm25_df,
-        )
-
-        recovered_pm25_df = pm25_recovery.dataframe
-
-        reference_selection = select_latest_safe_reference_time(
+        (
             recovered_pm25_df,
-            weather_df,
-        )
-
-        if not reference_selection.is_ready:
-            raise LiveInferencePipelineError(
-                "Live feature inputs are not ready. "
-                f"Status={reference_selection.status}. "
-                f"Message={reference_selection.message}"
-            )
+            pm25_recovery,
+            reference_selection,
+            pm25_source_status,
+            resolved_sensor_id,
+        ) = _acquire_live_pm25(weather_df)
 
         reference_time = reference_selection.selected_reference_time
 
@@ -249,6 +364,31 @@ def run_live_inference(
             raise LiveInferencePipelineError(
                 "Reference selection returned no timestamp."
             )
+
+        contiguous_pm25_df = _trim_contiguous_pm25_history(
+            recovered_pm25_df,
+            reference_time,
+        )
+
+        window_start = reference_time - pd.Timedelta(
+            hours=settings.minimum_pm25_history_hours
+        )
+        window_quality = pm25_recovery.quality_for_window(
+            start_time=window_start,
+            end_time=reference_time,
+        )
+        window_quality["pm25_source_status"] = pm25_source_status
+        window_quality["source_label"] = (
+            "OpenAQ"
+            if pm25_source_status.startswith("LIVE")
+            else (
+                "Open-Meteo Air Quality (OpenAQ fallback)"
+                if pm25_source_status == "OPEN_METEO_AIR_QUALITY"
+                else "Feature Store Fallback"
+            )
+        )
+        if pm25_source_status == "OPEN_METEO_AIR_QUALITY":
+            window_quality["status"] = "DEGRADED"
 
         canonical_df = build_recent_canonical_window(
             pm25_df=recovered_pm25_df,
@@ -303,7 +443,7 @@ def run_live_inference(
 
         predictions["location_name"] = settings.location_name
 
-        predictions["sensor_id"] = settings.openaq_sensor_id
+        predictions["sensor_id"] = resolved_sensor_id
 
         predictions["selected_strategy"] = "hybrid"
 
@@ -311,13 +451,16 @@ def run_live_inference(
             run_id=run_id,
             forecast_df=predictions,
             feature_matrix_df=feature_table,
-            pm25_input_df=recovered_pm25_df,
+            pm25_input_df=contiguous_pm25_df,
             weather_input_df=weather_df,
             run_metadata={
                 "pipeline_run_id": run_id,
+                "project_name": settings.project_name,
                 "pm25_source_status": pm25_source_status,
+                "input_quality": window_quality,
+                "sensor_id": resolved_sensor_id,
                 "reference_time": reference_time.isoformat(),
-                "latest_pm25_time": recovered_pm25_df["datetime_utc"].max().isoformat(),
+                "latest_pm25_time": contiguous_pm25_df["datetime_utc"].max().isoformat(),
             },
             validation_report={
                 "status": "PASSED",
@@ -337,7 +480,7 @@ def run_live_inference(
             "duration_seconds": (completed_at - started_at).total_seconds(),
             "pm25_source_status": pm25_source_status,
             "reference_time": reference_time.isoformat(),
-            "latest_pm25_time": recovered_pm25_df["datetime_utc"].max().isoformat(),
+            "latest_pm25_time": contiguous_pm25_df["datetime_utc"].max().isoformat(),
             "prediction_rows": len(predictions),
             "forecast_rows": len(predictions),
             "run_directory": str(saved_run.run_directory),

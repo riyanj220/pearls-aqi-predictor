@@ -6,6 +6,7 @@ __pycache__/
 
 data/raw/*
 data/processed/*
+!data/processed/pearls_aqi_canonical_hourly.parquet
 data/reports/*
 
 # Ignore generated model artifacts by default
@@ -66,6 +67,11 @@ inference/runs/*
 # Generated AQI and alert artifacts
 aqi/latest/*
 !aqi/latest/.gitkeep
+!aqi/latest/alert_episodes.json
+!aqi/latest/aqi_forecast_summary.json
+!aqi/latest/aqi_metadata.json
+!aqi/latest/live_pm25_aqi_forecast.parquet
+!aqi/latest/phase_6_validation_report.json
 
 aqi/runs/*
 !aqi/runs/.gitkeep

@@ -240,7 +240,12 @@ def validate_phase_6_report(
         )
     )
 
-    if validation_status != "AQI_ALERT_PIPELINE_APPROVED":
+    acceptable_statuses = {
+        "AQI_ALERT_PIPELINE_APPROVED",
+        "AQI_ALERT_PIPELINE_APPROVED_WITH_LIMITATIONS",
+    }
+
+    if validation_status not in acceptable_statuses:
         raise ForecastPublicationError(
             f"Phase 6 did not receive approval. Status={validation_status}"
         )
@@ -315,10 +320,18 @@ def validate_publication(
             manifest.get("source_run_id") == expected_source_run_id
         ),
         "pointer_validation_passed": (
-            pointer.get("validation_status") == "AQI_ALERT_PIPELINE_APPROVED"
+            pointer.get("validation_status")
+            in {
+                "AQI_ALERT_PIPELINE_APPROVED",
+                "AQI_ALERT_PIPELINE_APPROVED_WITH_LIMITATIONS",
+            }
         ),
         "manifest_validation_passed": (
-            manifest.get("validation_status") == "AQI_ALERT_PIPELINE_APPROVED"
+            manifest.get("validation_status")
+            in {
+                "AQI_ALERT_PIPELINE_APPROVED",
+                "AQI_ALERT_PIPELINE_APPROVED_WITH_LIMITATIONS",
+            }
         ),
         "manifest_has_files": bool(manifest.get("files")),
         "publication_pointer_matches": (

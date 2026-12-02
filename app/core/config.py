@@ -49,6 +49,11 @@ class Settings:
         )
     )
 
+    openaq_backup_sensor_ids: tuple[int, ...] = (
+        13387396,
+        13533643,
+    )
+
     pollutant: str = "pm25"
     pollution_unit: str = "µg/m³"
 
@@ -87,8 +92,12 @@ class Settings:
     # API endpoints
     openaq_base_url: str = "https://api.openaq.org/v3"
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
+    open_meteo_air_quality_url: str = (
+        "https://air-quality-api.open-meteo.com/v1/air-quality"
+    )
 
     # Directories
+    data_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "data")
     models_dir: Path = field(default_factory=lambda: PROJECT_ROOT / "models")
     training_data_dir: Path = field(
         default_factory=lambda: PROJECT_ROOT / "data" / "training"

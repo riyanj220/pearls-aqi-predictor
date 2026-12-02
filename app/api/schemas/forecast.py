@@ -6,6 +6,9 @@ from datetime import datetime
 
 from pydantic import Field
 
+from app.api.schemas.alerts import (
+    AlertEpisodeCollectionResponse,
+)
 from app.api.schemas.common import (
     AlertLevel,
     AQICategory,
@@ -209,3 +212,73 @@ class CompleteForecastResponse(PublicSchema):
 
     limitations: list[str]
     disclaimer: str
+
+
+class ForecastRefreshResponse(PublicSchema):
+    """Response returned after running an on-demand forecast refresh."""
+
+    status: str
+    phase_6_run_id: str
+    source_phase_5_run_id: str
+    pm25_source_status: str
+    generated_at_utc: datetime
+    forecast: CompleteForecastResponse
+
+
+class ReplayPresetResponse(PublicSchema):
+    """Curated historical replay preset."""
+
+    key: str
+    label: str
+    description: str
+    reference_time_utc: datetime
+    reference_pm25_ug_m3: float
+    observed_72h_max_pm25_ug_m3: float
+    observed_72h_mean_pm25_ug_m3: float
+
+
+class ReplayOptionsResponse(PublicSchema):
+    """Available historical replay bounds and presets."""
+
+    min_reference_time_utc: datetime
+    max_reference_time_utc: datetime
+    total_valid_windows: int
+    presets: list[ReplayPresetResponse]
+
+
+class ReplayRequest(PublicSchema):
+    """Request payload for historical replay inference."""
+
+    reference_time_utc: str | None = None
+    preset: str | None = None
+
+
+class ReplayActualObservation(PublicSchema):
+    """Observed PM2.5 value during a historical replay horizon."""
+
+    target_time_utc: datetime
+    actual_pm25_ug_m3: float
+
+
+class ReplayEvaluationMetrics(PublicSchema):
+    """Summary accuracy metrics comparing replay predictions vs actuals."""
+
+    available: bool
+    matched_hours: int | None = None
+    mae: float | None = None
+    rmse: float | None = None
+    bias: float | None = None
+    actual_mean_pm25: float | None = None
+    actual_max_pm25: float | None = None
+
+
+class ReplayForecastResponse(PublicSchema):
+    """Complete historical replay forecast + alerts + actual comparison."""
+
+    source_mode: str = "HISTORICAL_REPLAY"
+    reference_time_utc: datetime
+    forecast: CompleteForecastResponse
+    alerts: AlertEpisodeCollectionResponse
+    actual_observations: list[ReplayActualObservation]
+    evaluation: ReplayEvaluationMetrics
+
