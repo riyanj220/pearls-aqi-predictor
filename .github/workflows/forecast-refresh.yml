@@ -1,0 +1,45 @@
+name: Scheduled Forecast Inference
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-forecast-inference:
+    name: Run live forecast & AQI pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      ARTIFACT_BACKEND: local
+      FEATURE_STORE_BACKEND: local
+      MODEL_REGISTRY_BACKEND: local
+      MODEL_LOADING_MODE: LOCAL_ARTIFACT
+      OPENAQ_API_KEY: ${{ secrets.OPENAQ_API_KEY }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install Python and inference dependencies
+        run: |
+          uv python install 3.12
+          uv sync --locked --no-default-groups --group inference --no-install-project
+
+      - name: Run 72-hour forecast publication
+        run: uv run python -m app.pipelines.publish_forecast
+
+      - name: Keep Hugging Face Space warm
+        if: always()
+        run: |
+          curl -fsS --max-time 20 "https://riyan213-pearls-aqi-predictor.hf.space/_stcore/health" || true
