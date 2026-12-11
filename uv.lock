@@ -1680,11 +1680,20 @@ dependencies = [
     { name = "azure-identity" },
     { name = "azure-storage-blob" },
     { name = "fastapi" },
+    { name = "httpx" },
+    { name = "joblib" },
+    { name = "numpy" },
     { name = "pandas" },
+    { name = "plotly" },
     { name = "pyarrow" },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
+    { name = "requests" },
+    { name = "scikit-learn" },
+    { name = "streamlit" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "xgboost" },
 ]
 
 [package.dev-dependencies]
@@ -1730,11 +1739,20 @@ requires-dist = [
     { name = "azure-identity", specifier = ">=1.25.0" },
     { name = "azure-storage-blob", specifier = ">=12.28.0" },
     { name = "fastapi", specifier = ">=0.140.1" },
+    { name = "httpx", specifier = ">=0.27.0" },
+    { name = "joblib", specifier = ">=1.5.3" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "pandas", specifier = ">=2.2" },
+    { name = "plotly", specifier = ">=6.9.0" },
     { name = "pyarrow", specifier = ">=16.0" },
+    { name = "pydantic", specifier = ">=2.0" },
     { name = "pydantic-settings", specifier = ">=2.14.2" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
+    { name = "requests", specifier = ">=2.34.2" },
+    { name = "scikit-learn", specifier = ">=1.9.0" },
+    { name = "streamlit", specifier = ">=1.59.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.51.0" },
+    { name = "xgboost", specifier = ">=3.2.0" },
 ]
 
 [package.metadata.requires-dev]
