@@ -62,23 +62,161 @@ class APIResult:
     request_id: str | None
 
 
+class _InProcessResponse:
+    """Minimal response wrapper matching requests.Response for in-process calls."""
+
+    def __init__(self, payload: dict[str, Any], status_code: int = 200) -> None:
+        self._payload = payload
+        self.status_code = status_code
+        self.headers: dict[str, str] = {"X-Request-ID": "inprocess"}
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class _InProcessAPIClient:
+    """Synchronous in-process adapter calling FastAPI services directly (no event loop)."""
+
+    def __init__(self) -> None:
+        import os
+
+        os.environ.setdefault("ARTIFACT_BACKEND", "local")
+        os.environ.setdefault("FEATURE_STORE_BACKEND", "local")
+        os.environ.setdefault("MODEL_REGISTRY_BACKEND", "local")
+        os.environ.setdefault("MODEL_LOADING_MODE", "LOCAL_ARTIFACT")
+        os.environ.setdefault("PEARLS_API_ARTIFACT_BACKEND", "local")
+
+        from app.api.config import get_api_settings
+        from app.api.services.artifact_repository import ArtifactRepository
+
+        get_api_settings.cache_clear()
+        self._settings = get_api_settings()
+        self._repository = ArtifactRepository(self._settings)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+    ) -> _InProcessResponse:
+        from app.api.errors import APIServiceError
+        from app.api.routes.forecast import (
+            get_replay_options,
+            refresh_live_forecast,
+            run_replay_forecast,
+        )
+        from app.api.routes.health import get_liveness
+        from app.api.schemas.forecast import ReplayRequest
+        from app.api.services.alert_service import AlertService
+        from app.api.services.forecast_service import ForecastService
+        from app.api.services.metadata_service import MetadataService
+        from app.api.services.readiness_service import ReadinessService
+
+        normalized = "/" + path.lstrip("/")
+        if normalized.startswith("/api/v1/"):
+            normalized = normalized[len("/api/v1") :]
+
+        try:
+            if method == "GET" and normalized == "/health/live":
+                return _InProcessResponse(
+                    get_liveness(self._settings).model_dump(mode="json")
+                )
+            if method == "GET" and normalized == "/health/ready":
+                readiness = ReadinessService(
+                    settings=self._settings, repository=self._repository
+                ).evaluate()
+                status = (
+                    503
+                    if readiness.status
+                    in {"NOT_READY", "STALE_FORECAST", "INVALID_ARTIFACTS"}
+                    else 200
+                )
+                return _InProcessResponse(readiness.model_dump(mode="json"), status_code=status)
+            if method == "GET" and normalized == "/forecast":
+                bundle = self._repository.load_latest()
+                return _InProcessResponse(
+                    ForecastService(settings=self._settings)
+                    .build_complete_forecast(bundle)
+                    .model_dump(mode="json")
+                )
+            if method == "GET" and normalized == "/forecast/summary":
+                bundle = self._repository.load_latest()
+                return _InProcessResponse(
+                    ForecastService(settings=self._settings)
+                    .build_summary(bundle)
+                    .model_dump(mode="json")
+                )
+            if method == "GET" and normalized == "/forecast/replay/options":
+                return _InProcessResponse(get_replay_options().model_dump(mode="json"))
+            if method == "POST" and normalized == "/forecast/replay":
+                req = ReplayRequest(**(json or {}))
+                return _InProcessResponse(
+                    run_replay_forecast(request=req, settings=self._settings).model_dump(
+                        mode="json"
+                    )
+                )
+            if method == "POST" and normalized == "/forecast/refresh":
+                return _InProcessResponse(
+                    refresh_live_forecast(
+                        settings=self._settings, repository=self._repository
+                    ).model_dump(mode="json")
+                )
+            if method == "GET" and normalized == "/alerts":
+                bundle = self._repository.load_latest()
+                return _InProcessResponse(
+                    AlertService(settings=self._settings)
+                    .build_collection(bundle=bundle)
+                    .model_dump(mode="json")
+                )
+            if method == "GET" and normalized == "/alerts/active":
+                bundle = self._repository.load_latest()
+                include_upcoming = bool((params or {}).get("include_upcoming", True))
+                return _InProcessResponse(
+                    AlertService(settings=self._settings)
+                    .build_active_collection(
+                        bundle=bundle, include_upcoming=include_upcoming
+                    )
+                    .model_dump(mode="json")
+                )
+            if method == "GET" and normalized == "/metadata":
+                bundle = self._repository.load_latest()
+                return _InProcessResponse(
+                    MetadataService(settings=self._settings)
+                    .build_metadata(bundle)
+                    .model_dump(mode="json")
+                )
+            if method == "GET" and normalized == "/pipeline/status":
+                bundle = self._repository.load_latest()
+                return _InProcessResponse(
+                    MetadataService(settings=self._settings)
+                    .build_pipeline_status(bundle)
+                    .model_dump(mode="json")
+                )
+        except APIServiceError as exc:
+            return _InProcessResponse(
+                {
+                    "error": {
+                        "code": exc.code,
+                        "message": exc.message,
+                        "details": exc.details,
+                    }
+                },
+                status_code=exc.status_code,
+            )
+
+        return _InProcessResponse(
+            {"error": {"code": "NOT_FOUND", "message": f"Unknown route: {normalized}"}},
+            status_code=404,
+        )
+
+
 @lru_cache(maxsize=1)
-def _get_inprocess_test_client() -> Any:
-    """Lazily create an in-process FastAPI TestClient for standalone deployments."""
+def _get_inprocess_test_client() -> _InProcessAPIClient:
+    """Lazily create a synchronous in-process API adapter for standalone deployments."""
 
-    import os
-
-    os.environ.setdefault("ARTIFACT_BACKEND", "local")
-    os.environ.setdefault("FEATURE_STORE_BACKEND", "local")
-    os.environ.setdefault("MODEL_REGISTRY_BACKEND", "local")
-    os.environ.setdefault("MODEL_LOADING_MODE", "LOCAL_ARTIFACT")
-    os.environ.setdefault("PEARLS_API_ARTIFACT_BACKEND", "local")
-
-    from fastapi.testclient import TestClient
-
-    from app.api.main import create_application
-
-    return TestClient(create_application())
+    return _InProcessAPIClient()
 
 
 class FastAPIClient:
