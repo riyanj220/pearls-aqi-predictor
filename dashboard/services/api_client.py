@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -60,8 +62,29 @@ class APIResult:
     request_id: str | None
 
 
+@lru_cache(maxsize=1)
+def _get_inprocess_test_client() -> Any:
+    """Lazily create an in-process FastAPI TestClient for standalone deployments."""
+
+    import os
+
+    os.environ.setdefault("ARTIFACT_BACKEND", "local")
+    os.environ.setdefault("FEATURE_STORE_BACKEND", "local")
+    os.environ.setdefault("MODEL_REGISTRY_BACKEND", "local")
+    os.environ.setdefault("MODEL_LOADING_MODE", "LOCAL_ARTIFACT")
+    os.environ.setdefault("PEARLS_API_ARTIFACT_BACKEND", "local")
+
+    from fastapi.testclient import TestClient
+
+    from app.api.main import create_application
+
+    return TestClient(create_application())
+
+
 class FastAPIClient:
     """Central HTTP client for all dashboard API calls."""
+
+    _use_inprocess_fallback: bool = False
 
     def __init__(
         self,
@@ -104,6 +127,69 @@ class FastAPIClient:
 
         return f"{self.settings.fastapi_base_url}{normalized_path}"
 
+    def _can_use_inprocess_fallback(self) -> bool:
+        """Allow in-process FastAPI fallback only for default localhost URLs."""
+
+        parsed = urlparse(self.settings.fastapi_base_url)
+        return parsed.hostname in {"localhost", "127.0.0.1"}
+
+    def _call_transport(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout_seconds: float,
+    ) -> Any:
+        """Execute request over HTTP, falling back to in-process TestClient if local API is absent."""
+
+        url = self._url(path)
+
+        if FastAPIClient._use_inprocess_fallback and self._can_use_inprocess_fallback():
+            inprocess = _get_inprocess_test_client()
+            inprocess_path = f"/api/v1/{path.lstrip('/')}"
+            return inprocess.request(method, inprocess_path, params=params, json=json_body)
+
+        try:
+            if method == "GET":
+                return self._session.get(
+                    url,
+                    params=params,
+                    timeout=timeout_seconds,
+                    headers={"Accept": "application/json"},
+                )
+            if method == "POST":
+                return self._session.post(
+                    url,
+                    json=json_body,
+                    timeout=timeout_seconds,
+                    headers={"Accept": "application/json"},
+                )
+            return self._session.request(
+                method=method,
+                url=url,
+                params=params,
+                json=json_body,
+                timeout=timeout_seconds,
+                headers={"Accept": "application/json"},
+            )
+        except requests.Timeout as exc:
+            raise DashboardAPITimeoutError(f"FastAPI request timed out: {url}") from exc
+        except requests.ConnectionError as exc:
+            if self._can_use_inprocess_fallback():
+                FastAPIClient._use_inprocess_fallback = True
+                inprocess = _get_inprocess_test_client()
+                inprocess_path = f"/api/v1/{path.lstrip('/')}"
+                return inprocess.request(
+                    method, inprocess_path, params=params, json=json_body
+                )
+            raise DashboardAPIConnectionError(
+                f"Could not connect to FastAPI: {url}"
+            ) from exc
+        except requests.RequestException as exc:
+            raise DashboardAPIConnectionError(f"FastAPI request failed: {url}") from exc
+
     def _request(
         self,
         method: str,
@@ -112,52 +198,27 @@ class FastAPIClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
+        allow_stale_readiness: bool = False,
     ) -> APIResult:
         """Execute one safe HTTP request against FastAPI."""
 
-        url = self._url(path)
         effective_timeout = (
             timeout_seconds
             if timeout_seconds is not None
             else self.settings.dashboard_request_timeout_seconds
         )
 
-        try:
-            if method == "GET":
-                response = self._session.get(
-                    url,
-                    params=params,
-                    timeout=effective_timeout,
-                    headers={"Accept": "application/json"},
-                )
-            elif method == "POST":
-                response = self._session.post(
-                    url,
-                    json=json_body,
-                    timeout=effective_timeout,
-                    headers={"Accept": "application/json"},
-                )
-            else:
-                response = self._session.request(
-                    method=method,
-                    url=url,
-                    params=params,
-                    json=json_body,
-                    timeout=effective_timeout,
-                    headers={"Accept": "application/json"},
-                )
-        except requests.Timeout as exc:
-            raise DashboardAPITimeoutError(f"FastAPI request timed out: {url}") from exc
-        except requests.ConnectionError as exc:
-            raise DashboardAPIConnectionError(
-                f"Could not connect to FastAPI: {url}"
-            ) from exc
-        except requests.RequestException as exc:
-            raise DashboardAPIConnectionError(f"FastAPI request failed: {url}") from exc
+        response = self._call_transport(
+            method,
+            path,
+            params=params,
+            json_body=json_body,
+            timeout_seconds=effective_timeout,
+        )
 
         try:
             payload = response.json()
-        except requests.JSONDecodeError as exc:
+        except (requests.JSONDecodeError, ValueError) as exc:
             raise DashboardAPIContractError("FastAPI returned invalid JSON.") from exc
 
         if not isinstance(payload, dict):
@@ -165,7 +226,14 @@ class FastAPIClient:
 
         request_id = response.headers.get("X-Request-ID")
 
-        if not response.ok:
+        if (
+            allow_stale_readiness
+            and response.status_code == 503
+            and payload.get("forecast_available") is True
+        ):
+            return APIResult(payload=payload, request_id=request_id)
+
+        if not (200 <= response.status_code < 400):
             error = payload.get("error", {})
 
             if isinstance(error, dict):
@@ -220,7 +288,7 @@ class FastAPIClient:
         return self._get("/health/live").payload
 
     def get_readiness(self) -> dict[str, Any]:
-        return self._get("/health/ready").payload
+        return self._request("GET", "/health/ready", allow_stale_readiness=True).payload
 
     def get_forecast(self) -> dict[str, Any]:
         return self._get("/forecast").payload

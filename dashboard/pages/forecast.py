@@ -550,6 +550,20 @@ def render_forecast_page() -> None:
         else:
             with st.spinner("Loading the latest forecast..."):
                 readiness_payload = cached_readiness()
+                freshness_status = str(
+                    (readiness_payload.get("freshness") or {}).get("status", "")
+                ).upper()
+                if (
+                    freshness_status == "STALE"
+                    and not st.session_state.get("auto_refreshed_on_boot")
+                ):
+                    st.session_state["auto_refreshed_on_boot"] = True
+                    try:
+                        FastAPIClient().refresh_forecast()
+                        clear_dashboard_api_cache()
+                        readiness_payload = cached_readiness()
+                    except DashboardAPIError:
+                        pass
                 forecast_payload = cached_forecast()
                 full_forecast_df = prepare_hourly_forecast(forecast_payload)
 

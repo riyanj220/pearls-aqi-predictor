@@ -143,3 +143,47 @@ def test_timeout_error(
 
     with pytest.raises(DashboardAPITimeoutError):
         client.get_readiness()
+
+
+def test_stale_readiness_503_returns_payload(
+    client: FastAPIClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 503 readiness payload with forecast_available=True should be returned."""
+
+    stale_payload = {
+        "status": "STALE_FORECAST",
+        "forecast_available": True,
+        "freshness": {"status": "STALE", "age_hours": 18.0},
+    }
+
+    def fake_get(*_: Any, **__: Any) -> FakeResponse:
+        return FakeResponse(status_code=503, payload=stale_payload)
+
+    monkeypatch.setattr(client._session, "get", fake_get)
+    assert client.get_readiness() == stale_payload
+
+
+def test_localhost_inprocess_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default localhost client should fall back to in-process TestClient on ConnectionError."""
+
+    local_client = FastAPIClient(
+        DashboardSettings(
+            fastapi_base_url="http://localhost:8000/api/v1",
+            dashboard_request_timeout_seconds=2,
+            dashboard_cache_ttl_seconds=0,
+        )
+    )
+    monkeypatch.setattr(FastAPIClient, "_use_inprocess_fallback", False)
+
+    def raise_conn_error(*_: Any, **__: Any) -> None:
+        raise requests.ConnectionError("Connection refused")
+
+    monkeypatch.setattr(local_client._session, "get", raise_conn_error)
+
+    liveness = local_client.get_liveness()
+    assert liveness["status"] == "ALIVE"
+    options = local_client.get_replay_options()
+    assert options["total_valid_windows"] > 0
