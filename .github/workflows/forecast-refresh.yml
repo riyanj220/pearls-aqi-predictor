@@ -3,10 +3,11 @@ name: Scheduled Forecast & Keep-Alive
 on:
   schedule:
     - cron: "0 */6 * * *"
+    - cron: "0 2 1 * *"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   run-forecast-inference:
@@ -110,3 +111,26 @@ jobs:
               time.sleep(8)
               browser.close()
           PY
+
+  repo-heartbeat:
+    name: Monthly repository heartbeat commit
+    if: github.event.schedule == '0 2 1 * *' || github.event_name == 'workflow_dispatch'
+    needs: run-forecast-inference
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Update heartbeat timestamp
+        run: |
+          mkdir -p .github
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/keepalive.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/keepalive.txt
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: monthly keepalive heartbeat [skip ci]"
+            git push
+          fi
