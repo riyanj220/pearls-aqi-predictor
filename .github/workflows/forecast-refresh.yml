@@ -1,4 +1,4 @@
-name: Scheduled Forecast Inference
+name: Scheduled Forecast & Keep-Alive
 
 on:
   schedule:
@@ -39,7 +39,74 @@ jobs:
       - name: Run 72-hour forecast publication
         run: uv run python -m app.pipelines.publish_forecast
 
-      - name: Keep Hugging Face Space warm
-        if: always()
+  keep-streamlit-alive:
+    name: Keep Streamlit app awake (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright and Chromium
         run: |
-          curl -fsS --max-time 20 "https://riyan213-pearls-aqi-predictor.hf.space/_stcore/health" || true
+          pip install --quiet playwright
+          playwright install chromium --with-deps
+
+      - name: Visit and wake Streamlit app if sleeping
+        run: |
+          python - <<'PY'
+          import time
+          from playwright.sync_api import sync_playwright
+
+          URL = "https://pearls-aqi-prediction.streamlit.app/"
+
+          def find_wake_button(page):
+              for scope in [page, *page.frames]:
+                  btn = scope.locator('button:has-text("Yes, get this app back up")')
+                  if btn.count() > 0 and btn.first.is_visible():
+                      return btn.first
+              return None
+
+          def app_is_loaded(page):
+              for scope in [page, *page.frames]:
+                  if scope.locator('[data-testid="stAppViewContainer"]').count() > 0:
+                      return True
+              return False
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              context = browser.new_context(viewport={"width": 1280, "height": 800})
+              page = context.new_page()
+
+              print(f"Opening {URL} ...")
+              page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+
+              # Give Streamlit's shell or sleep screen a moment to render
+              for _ in range(15):
+                  if app_is_loaded(page):
+                      print("Streamlit app is already awake and loaded.")
+                      break
+                  wake_btn = find_wake_button(page)
+                  if wake_btn is not None:
+                      print("App is sleeping — clicking 'Yes, get this app back up!'...")
+                      wake_btn.click()
+                      break
+                  time.sleep(1)
+
+              # Wait for the app container to finish booting (up to 120s if waking)
+              deadline = time.time() + 120
+              while time.time() < deadline:
+                  if app_is_loaded(page):
+                      print("Streamlit app container is active.")
+                      break
+                  time.sleep(2)
+              else:
+                  print("Warning: Timed out waiting for stAppViewContainer; final URL:", page.url)
+
+              # Keep WebSocket session alive briefly so Streamlit registers traffic
+              time.sleep(8)
+              browser.close()
+          PY
